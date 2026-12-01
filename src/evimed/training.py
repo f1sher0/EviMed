@@ -38,8 +38,9 @@ def build_paper_config(
     ddi_path: str,
     output_dir: str,
     seed: int = 2026,
+    variant: str = "deterministic",
 ) -> dict:
-    """Construct the single paper configuration without variant switches."""
+    """Construct the training configuration for the chosen dataset and model."""
     setting = PAPER_SETTINGS[dataset]
     return {
         "seed": int(seed),
@@ -50,6 +51,7 @@ def build_paper_config(
             "output_dir": output_dir,
         },
         "model": {
+            "variant": variant,
             "embed_dim": 128,
             "selector_dim": 64,
             "dropout": 0.1,
@@ -64,7 +66,7 @@ def build_paper_config(
             "epochs": setting["epochs"],
             "learning_rate": 3e-4,
             "weight_decay": 1e-4,
-            "beta": 1.0,
+            "beta": 1.0 if variant == "bayesian" else 0.0,
             "kl_warmup_epochs": 5,
             "lambda_ddi": 2.5,
             "target_ddi_rate": 0.06,
@@ -292,6 +294,7 @@ def main() -> int:
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--device", default="auto")
+    parser.add_argument("--variant", choices=("deterministic", "bayesian"), default="deterministic")
     args = parser.parse_args()
     config = build_paper_config(
         dataset=args.dataset,
@@ -299,6 +302,7 @@ def main() -> int:
         ddi_path=args.ddi,
         output_dir=args.output_dir,
         seed=args.seed,
+        variant=args.variant,
     )
     summary = train(config, args.device)
     print(json.dumps(summary, indent=2))

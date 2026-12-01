@@ -103,7 +103,7 @@ class HierarchicalCodeEncoder(nn.Module):
 
 
 class EviMed(nn.Module):
-    """Bayesian drug-conditioned evidence abduction and additive deduction."""
+    """Drug-conditioned Sparsemax evidence selection and additive prediction."""
 
     def __init__(
         self,
@@ -119,6 +119,7 @@ class EviMed(nn.Module):
         train_samples: int = 4,
         eval_samples: int = 8,
         drug_chunk_size: int = 128,
+        variant: str = "deterministic",
     ):
         super().__init__()
         if len(drug_prior_logits) != num_drugs:
@@ -128,6 +129,9 @@ class EviMed(nn.Module):
         if train_samples < 2 or eval_samples < 1:
             raise ValueError("train_samples must be >=2 and eval_samples >=1")
 
+        if variant not in {"deterministic", "bayesian"}:
+            raise ValueError(f"Unknown EviMed variant: {variant}")
+        self.variant = variant
         self.num_drugs = int(num_drugs)
         self.embed_dim = int(embed_dim)
         self.selector_dim = int(selector_dim)
@@ -182,7 +186,7 @@ class EviMed(nn.Module):
                 (num_drugs, selector_dim),
                 math.log(initial_posterior_std),
             )
-        )
+        ) if variant == "bayesian" else None
         self.deduction_queries = nn.Parameter(
             torch.empty(num_drugs, embed_dim)
         )
@@ -197,6 +201,8 @@ class EviMed(nn.Module):
 
     def query_kl(self) -> torch.Tensor:
         """KL(q(q_m)||N(0,I)), summed over drugs and query dimensions."""
+        if self.selector_query_log_std is None:
+            return self.selector_query_mean.new_zeros(())
         variance = self.selector_query_log_std.mul(2.0).exp()
         return 0.5 * (
             variance
@@ -481,30 +487,24 @@ class EviMed(nn.Module):
         for start in range(0, self.num_drugs, self.drug_chunk_size):
             end = min(start + self.drug_chunk_size, self.num_drugs)
             query_mean = self.selector_query_mean[start:end]
-            query_std = self.selector_query_log_std[start:end].exp()
-            noise = torch.randn(
-                sample_count,
-                end - start,
-                self.selector_dim,
-                device=keys.device,
-                dtype=keys.dtype,
-            )
-            sampled_queries = (
-                query_mean.unsqueeze(0)
-                + query_std.unsqueeze(0) * noise
-            )
+            sampled_queries = query_mean.unsqueeze(0)
+            if self.variant == "bayesian":
+                query_std = self.selector_query_log_std[start:end].exp()
+                noise = torch.randn(sample_count, end - start, self.selector_dim,
+                                    device=keys.device, dtype=keys.dtype)
+                sampled_queries = sampled_queries + query_std.unsqueeze(0) * noise
             selector_logits = torch.einsum(
                 "bnh,sch->sbnc", keys, sampled_queries
             ) / math.sqrt(self.selector_dim)
             null_logits = self.null_selector_logits[start:end].view(
                 1, 1, 1, -1
-            ).expand(sample_count, batch_size, 1, -1)
+            ).expand(sampled_queries.size(0), batch_size, 1, -1)
             logits_with_null = torch.cat(
                 [selector_logits, null_logits], dim=2
             )
-            sample_mask = selection_mask.unsqueeze(0).expand(
-                sample_count, -1, -1
-            )
+            if self.variant == "deterministic":
+                logits_with_null = logits_with_null / 0.1
+            sample_mask = selection_mask.unsqueeze(0).expand(sampled_queries.size(0), -1, -1)
             weights = masked_sparsemax(
                 logits_with_null, sample_mask, dim=2
             )
@@ -523,7 +523,7 @@ class EviMed(nn.Module):
                 + self.drug_bias[start:end].view(1, 1, -1)
             )
 
-            if return_evidence:
+            if return_evidence and self.variant == "bayesian":
                 mean_logits = torch.einsum(
                     "bnh,ch->bnc", keys, query_mean
                 ) / math.sqrt(self.selector_dim)
@@ -536,11 +536,15 @@ class EviMed(nn.Module):
                     dim=1,
                 )
                 evidence_chunks.append(mean_weights[:, :-1])
+            elif return_evidence:
+                evidence_chunks.append(real_weights[0])
+            if return_evidence:
                 event_score_chunks.append(event_scores)
 
         sample_logits = torch.cat(sample_logit_chunks, dim=2)
         probabilities = torch.sigmoid(sample_logits).mean(dim=0)
-        logits = torch.logit(probabilities.clamp(1e-6, 1.0 - 1e-6))
+        logits = (sample_logits[0] if self.variant == "deterministic"
+                  else torch.logit(probabilities.clamp(1e-6, 1.0 - 1e-6)))
         output = {
             "logits": logits,
             "probabilities": probabilities,

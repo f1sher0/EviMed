@@ -1,165 +1,53 @@
 # EviMed
 
-Anonymous implementation of **EviMed**, an evidence-grounded medication
-recommendation model for longitudinal electronic health records.
+EviMed recommends medications from longitudinal electronic health records. For each candidate medication, it selects evidence from the patient's diagnoses, procedures, and prior medications. This repository provides the model and the preprocessing, training, and evaluation code for MIMIC-III and MIMIC-IV.
 
-## Repository layout
+## Installation
 
-```text
-data/
-  auxiliary/             NDC--DrugBank--ATC mapping and DDI pairs
-  raw/mimic3/            Licensed MIMIC-III source tables
-  raw/mimic4/            Licensed MIMIC-IV source tables
-  processed/mimic3/      Generated MIMIC-III model input
-  processed/mimic4/      Generated MIMIC-IV model input
-scripts/preprocess.py     Data preprocessing entry point
-scripts/train.py          Training entry point with fixed paper settings
-scripts/evaluate.py       Checkpoint evaluation entry point
-src/evimed/               Model, objectives, data loader, and metrics
+From the repository root, install EviMed using Python 3.9 or later. Package dependencies are declared in [pyproject.toml](pyproject.toml).
+
+```sh
+python -m pip install -e .
 ```
-
-## Environment
-
-Python 3.9 or later is required:
-
-```bash
-pip install -e .
-```
-
-Dependency versions are specified in `pyproject.toml` and
-`requirements.txt`.
 
 ## Data preparation
 
-### Data sources
+Obtain the credentialed MIMIC source tables from PhysioNet under the applicable data use agreement. Place the uncompressed CSV files in the directories below.
 
-MIMIC data are not redistributed. Researchers must obtain credentialed access
-from PhysioNet and comply with the corresponding data-use agreement.
+| Dataset | Directory | Required files |
+| --- | --- | --- |
+| MIMIC-III v1.4 | `data/raw/mimic3/` | `DIAGNOSES_ICD.csv`, `PROCEDURES_ICD.csv`, `PRESCRIPTIONS.csv` |
+| MIMIC-IV v3.1, hosp module | `data/raw/mimic4/` | `diagnoses_icd.csv`, `procedures_icd.csv`, `prescriptions.csv` |
 
-For MIMIC-III v1.4, place the following files in `data/raw/mimic3/`:
+Preprocessing uses the NDC mapping in `data/auxiliary/` to identify DrugBank medications with ATC codes. It collapses duplicate medications within an admission, encodes diagnosis and procedure codes using ICD prefixes of lengths 3, 4, and 5, and orders eligible admissions by the earliest mapped prescription start time.
 
-```text
-DIAGNOSES_ICD.csv
-PROCEDURES_ICD.csv
-PRESCRIPTIONS.csv
+Run the command for your dataset. Each command writes the processed dataset, metadata, and vocabularies to the selected output directory.
+
+```sh
+python scripts/preprocess.py --dataset mimic3 --raw-dir data/raw/mimic3 --mapping data/auxiliary/ndc_in_rxcui_drugbank_atc5_complete.csv --out data/processed/mimic3/evimed.pkl
+python scripts/preprocess.py --dataset mimic4 --raw-dir data/raw/mimic4 --mapping data/auxiliary/ndc_in_rxcui_drugbank_atc5_complete.csv --out data/processed/mimic4/evimed.pkl
 ```
 
-For MIMIC-IV v3.1, place the following files from the `hosp` module in
-`data/raw/mimic4/`:
-
-```text
-diagnoses_icd.csv
-procedures_icd.csv
-prescriptions.csv
-```
-
-The repository includes two experiment-supporting files under
-`data/auxiliary/`:
-
-```text
-ndc_in_rxcui_drugbank_atc5_complete.csv
-drugbank_ddi_highrisk.csv
-```
-
-The first file maps normalized NDCs to DrugBank compounds and level-5 ATC
-codes. It contains the columns `NDC`, `DrugBankID`, `DrugBankName`, and
-`ATC5`; multiple ATC codes are separated by `|`. The second is an undirected
-DrugBank interaction edge list containing `DrugBankID_1` and
-`DrugBankID_2`.
-
-### Preprocessing protocol
-
-Prescription NDC values are stripped of punctuation and normalized to
-zero-padded 11-digit codes. They are then mapped to DrugBank identifiers;
-medications without a valid DrugBank mapping or ATC code are excluded.
-Duplicate prescriptions within one admission are collapsed into a medication
-set.
-
-Diagnosis and procedure codes are normalized by removing punctuation and
-spaces. MIMIC-III codes are assigned to the ICD-9 namespace, while MIMIC-IV
-codes preserve their recorded ICD-9 or ICD-10 version. Each code is represented
-by hierarchical prefixes of lengths 3, 4, and 5, with separate diagnosis and
-procedure vocabularies.
-
-Admissions without a mapped medication or diagnosis are removed. Remaining
-admissions are ordered for each patient using the earliest mapped prescription
-start time. Patients are deterministically split into training, validation,
-and test sets at an 8:1:1 ratio using seed 2026. MIMIC-IV inputs retain at
-most the latest 20 visits, while MIMIC-III uses the complete available history.
-
-Run preprocessing as follows.
-
-MIMIC-IV:
-
-```bash
-python scripts/preprocess.py \
-  --dataset mimic4 \
-  --raw-dir data/raw/mimic4 \
-  --mapping data/auxiliary/ndc_in_rxcui_drugbank_atc5_complete.csv \
-  --out data/processed/mimic4/evimed.pkl
-```
-
-MIMIC-III:
-
-```bash
-python scripts/preprocess.py \
-  --dataset mimic3 \
-  --raw-dir data/raw/mimic3 \
-  --mapping data/auxiliary/ndc_in_rxcui_drugbank_atc5_complete.csv \
-  --out data/processed/mimic3/evimed.pkl
-```
-
-Each command produces the model input pickle together with
-`.metadata.json` and `.vocabs.json` files. The pickle contains:
-
-```text
-patients      longitudinal diagnosis, procedure, and medication records
-splits        patient indices for the train, validation, and test sets
-drug_records  ordered DrugBank vocabulary with medication metadata
-metadata      vocabulary sizes and preprocessing statistics
-```
+Patients are split into training, validation, and test sets in an 8:1:1 ratio with default seed 2026. Each prediction uses diagnoses and procedures through the target visit and medications from earlier visits. MIMIC-IV uses up to 20 visits including the target visit. MIMIC-III uses the full available history.
 
 ## Training
 
-MIMIC-IV:
+Run the matching training command. The DDI file lists interacting DrugBank medication pairs. The default device setting selects CUDA when available and otherwise uses the CPU.
 
-```bash
-python scripts/train.py \
-  --dataset mimic4 \
-  --processed data/processed/mimic4/evimed.pkl \
-  --ddi data/auxiliary/drugbank_ddi_highrisk.csv \
-  --output-dir outputs/mimic4 \
-  --device cuda
+```sh
+python scripts/train.py --dataset mimic3 --processed data/processed/mimic3/evimed.pkl --ddi data/auxiliary/drugbank_ddi_highrisk.csv --output-dir outputs/mimic3
+python scripts/train.py --dataset mimic4 --processed data/processed/mimic4/evimed.pkl --ddi data/auxiliary/drugbank_ddi_highrisk.csv --output-dir outputs/mimic4
 ```
 
-MIMIC-III:
-
-```bash
-python scripts/train.py \
-  --dataset mimic3 \
-  --processed data/processed/mimic3/evimed.pkl \
-  --ddi data/auxiliary/drugbank_ddi_highrisk.csv \
-  --output-dir outputs/mimic3 \
-  --device cuda
-```
-
-Use `--device auto` to select CUDA when available and CPU otherwise. The
-default seed is 2026 and can be changed with `--seed` for repeated runs.
-Training selects the medication threshold on the validation set by Jaccard
-score and saves the best checkpoint as `best.pt`.
+Training selects the medication probability threshold by mean validation Jaccard and saves the best model and its threshold together in `best.pt`.
 
 ## Evaluation
 
-The checkpoint stores the complete paper settings, preprocessing metadata,
-and validation-selected threshold.
+Evaluate the checkpoint on its held-out test set from the repository root.
 
-```bash
-python scripts/evaluate.py \
-  --checkpoint outputs/mimic4/best.pt \
-  --split test \
-  --device cuda
+```sh
+python scripts/evaluate.py --checkpoint outputs/mimic3/best.pt --split test
+python scripts/evaluate.py --checkpoint outputs/mimic4/best.pt --split test
 ```
 
-Evaluation reports Jaccard, F1, precision, recall, PR-AUC, DDI rate, and the
-average number of recommended medications. 
-
+Evaluation reports Jaccard, F1, precision, recall, PR-AUC, DDI rate, and the mean number of recommended medications per visit. The metrics are printed and saved beside the checkpoint in `best.test.metrics.json`.

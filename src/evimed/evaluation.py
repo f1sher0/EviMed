@@ -37,6 +37,8 @@ def evaluate(
     if checkpoint["format_version"] != 1:
         raise ValueError("Unsupported checkpoint format")
     config = checkpoint["config"]
+    # Release v1 checkpoints created before variant selection were Bayesian.
+    config["model"].setdefault("variant", "bayesian")
     set_seed(int(config["seed"]))
     processed = load_processed(config["paths"]["processed"])
     if checkpoint["metadata"] != processed["metadata"]:

@@ -18,4 +18,5 @@ def build_model(config: dict, processed: dict) -> EviMed:
         train_samples=int(model["train_samples"]),
         eval_samples=int(model["eval_samples"]),
         drug_chunk_size=int(model["drug_chunk_size"]),
+        variant=model.get("variant", "deterministic"),
     )

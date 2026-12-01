@@ -147,7 +147,7 @@ def load_prescriptions(
     visit_time: Dict[str, str] = {}
     reader = pd.read_csv(path, dtype=str, usecols=columns, chunksize=chunksize)
     for chunk in tqdm(reader, desc="prescriptions"):
-        for row in chunk.itertuples(index=False, name=None):
+        for row in chunk[columns].itertuples(index=False, name=None):
             subject, hadm, ndc_value, start = row
             subject_id = clean_text(subject)
             hadm_id = clean_text(hadm)
@@ -177,7 +177,7 @@ def load_codes(
     visit_codes: Dict[str, Set[str]] = defaultdict(set)
     reader = pd.read_csv(path, dtype=str, usecols=columns, chunksize=200_000)
     for chunk in tqdm(reader, desc=path.name):
-        for row in chunk.itertuples(index=False, name=None):
+        for row in chunk[columns].itertuples(index=False, name=None):
             hadm_id = clean_text(row[0])
             if hadm_id is None or hadm_id not in target_visits:
                 continue
@@ -270,6 +270,8 @@ def preprocess(
         prescriptions_path, schema, ndc_to_drug, chunksize
     )
     target_visits = set(visit_drugs)
+    if not target_visits:
+        raise ValueError("No prescriptions mapped to medications. Check prescription NDCs and the mapping file.")
     diagnoses = load_codes(diagnoses_path, schema, target_visits)
     procedures = load_codes(procedures_path, schema, target_visits)
 
@@ -325,6 +327,9 @@ def preprocess(
                 )
         if visits:
             patients.append({"subject_id": subject_id, "visits": visits})
+
+    if not patients:
+        raise ValueError("No eligible visits with encoded diagnoses and ATC-mapped medications.")
 
     drug_records = []
     for drugbank_id, index in drug_to_id.items():
